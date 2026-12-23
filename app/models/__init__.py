@@ -14,3 +14,7 @@ from app.models.acr import ACRReport, ACRResponse, ACRGradeCriteria, ACROverallG
 from app.models.academic_year_settings import AcademicYearSettings
 from app.models.class_yearly_strength import ClassYearlyStrength
 from app.models.password_reset_request import PasswordResetRequest
+from app.models.grade import Grade
+from app.models.coordinator_assignment import CoordinatorAssignment
+from app.models.observation_substitute import ObservationSubstitute
+from app.models.acr_approval import ACRApproval
