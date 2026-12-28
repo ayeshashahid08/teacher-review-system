@@ -2,6 +2,7 @@ from pydantic import BaseModel, EmailStr, field_validator
 from typing import Optional
 from datetime import datetime, date
 
+
 class UserCreate(BaseModel):
     first_name: str
     last_name: str
@@ -16,6 +17,9 @@ class UserCreate(BaseModel):
     extra_credentials: Optional[str] = None
     # teaching_load: Optional[int] = None
     joining_date: Optional[date] = None
+    whatsapp_number: Optional[str] = None
+    emergency_number: Optional[str] = None
+    residential_address: Optional[str] = None
 
     @field_validator("CNIC")
     def validate_cnic(cls, value):
@@ -51,7 +55,8 @@ class UserCreate(BaseModel):
         if value.lower() not in allowed:
             raise ValueError(f"Designation must be one of: {allowed}")
         return value.lower()
-        
+
+
 class UserUpdate(BaseModel):
     first_name: Optional[str] = None
     last_name: Optional[str] = None
@@ -63,6 +68,9 @@ class UserUpdate(BaseModel):
     qualification: Optional[str] = None
     additional_responsibilities: Optional[str] = None
     extra_credentials: Optional[str] = None
+    whatsapp_number: Optional[str] = None
+    emergency_number: Optional[str] = None
+    residential_address: Optional[str] = None
 
     @field_validator("CNIC")
     def validate_cnic(cls, value):
@@ -97,6 +105,7 @@ class UserUpdate(BaseModel):
             raise ValueError(f"Designation must be one of: {allowed}")
         return value.lower()
 
+
 class UserPublicResponse(BaseModel):
     user_id: int
     first_name: str
@@ -122,9 +131,13 @@ class UserFullResponse(BaseModel):
     years_of_service: Optional[int] = None
     joined_at: Optional[datetime] = None
     must_change_password: bool
+    whatsapp_number: Optional[str] = None
+    emergency_number: Optional[str] = None
+    residential_address: Optional[str] = None
 
     class Config:
         from_attributes = True
+
 
 class PasswordChange(BaseModel):
     current_password: str
@@ -140,7 +153,6 @@ class PasswordChange(BaseModel):
         if not any(not char.isalnum() for char in value):
             raise ValueError("Password must contain at least one symbol")
         return value
-    
 
     @field_validator("confirm_password")
     def passwords_match(cls, value, values):
@@ -148,13 +160,16 @@ class PasswordChange(BaseModel):
             raise ValueError("Passwords do not match")
         return value
 
+
 class UserLogin(BaseModel):
     email: EmailStr
     password: str
 
+
 class PasswordResetRequestCreate(BaseModel):
     email: EmailStr
     reason: Optional[str] = None
+
 
 class PasswordResetRequestResponse(BaseModel):
     request_id: int

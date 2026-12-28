@@ -26,6 +26,9 @@ def register_user(user_data: UserCreate, db: Session) -> User:
         qualification=user_data.qualification,
         additional_responsibilities=user_data.additional_responsibilities,
         extra_credentials=user_data.extra_credentials,
+        whatsapp_number=user_data.whatsapp_number,
+        emergency_number=user_data.emergency_number,
+        residential_address=user_data.residential_address,
     )
     db.add(new_user)
     db.commit()
@@ -53,6 +56,7 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
     return user
+
 
 def require_role(allowed_roles: list):
     def role_checker(current_user: User = Depends(get_current_user)):

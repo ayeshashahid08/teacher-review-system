@@ -9,54 +9,78 @@ from app.models.user import User
 from app.models.coordinator_assignment import CoordinatorAssignment
 from app.models.class_ import Class
 from app.models.grade import Grade
-from app.models.score import Score
 from app.schemas.approval import ApprovalAction
 
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 
 def get_school_level(class_id: int, db: Session) -> str:
-    class_ = db.query(Class).filter(Class.class_id == class_id).first()
-    grade = db.query(Grade).filter(Grade.grade_id == class_.grade_id).first()
+    grade = get_grade_for_class(class_id, db)
+    if not grade:
+        raise HTTPException(status_code=404, detail="Grade not found for class")
     return grade.school_level
 
 
 def get_grade_for_class(class_id: int, db: Session) -> Grade:
     class_ = db.query(Class).filter(Class.class_id == class_id).first()
+    if not class_:
+        return None
     return db.query(Grade).filter(Grade.grade_id == class_.grade_id).first()
 
 
-def get_chief_coordinator(school_level: str, db: Session) -> User:
+def role_to_stage(role: str) -> int:
+    return 1 if role in ["principal", "chief_coordinator"] else 2
+
+
+def get_chief_coordinators(school_level: str, db: Session) -> list:
     coord_type = "chief_primary" if school_level == "primary" else "chief_secondary"
-    assignment = db.query(CoordinatorAssignment).filter(
+    assignments = db.query(CoordinatorAssignment).filter(
         CoordinatorAssignment.coordinator_type == coord_type
-    ).first()
-    if not assignment:
-        return None
-    return db.query(User).filter(User.user_id == assignment.user_id).first()
+    ).all()
+    if not assignments:
+        return []
+    user_ids = [a.user_id for a in assignments]
+    return db.query(User).filter(User.user_id.in_(user_ids)).all()
+
+
+def get_chief_coordinator(school_level: str, db: Session) -> User:
+    coords = get_chief_coordinators(school_level, db)
+    return coords[0] if coords else None
+
+
+def get_peer_coordinators(class_id: int, db: Session) -> list:
+    grade = get_grade_for_class(class_id, db)
+    if not grade:
+        return []
+    assignments = db.query(CoordinatorAssignment).filter(
+        CoordinatorAssignment.coordinator_type == "peer",
+        CoordinatorAssignment.grade_id == grade.grade_id
+    ).all()
+    if not assignments:
+        return []
+    user_ids = [a.user_id for a in assignments]
+    return db.query(User).filter(User.user_id.in_(user_ids)).all()
 
 
 def get_peer_coordinator(class_id: int, db: Session) -> User:
-    grade = get_grade_for_class(class_id, db)
-    if not grade:
-        return None
-    assignment = db.query(CoordinatorAssignment).filter(
-        CoordinatorAssignment.coordinator_type == "peer",
-        CoordinatorAssignment.grade_id == grade.grade_id
-    ).first()
-    if not assignment:
-        return None
-    return db.query(User).filter(User.user_id == assignment.user_id).first()
+    coords = get_peer_coordinators(class_id, db)
+    return coords[0] if coords else None
+
+
+def get_subject_coordinators(subject_id: int, db: Session) -> list:
+    assignments = db.query(CoordinatorAssignment).filter(
+        CoordinatorAssignment.coordinator_type == "subject",
+        CoordinatorAssignment.subject_id == subject_id
+    ).all()
+    if not assignments:
+        return []
+    user_ids = [a.user_id for a in assignments]
+    return db.query(User).filter(User.user_id.in_(user_ids)).all()
 
 
 def get_subject_coordinator(subject_id: int, db: Session) -> User:
-    assignment = db.query(CoordinatorAssignment).filter(
-        CoordinatorAssignment.coordinator_type == "subject",
-        CoordinatorAssignment.subject_id == subject_id
-    ).first()
-    if not assignment:
-        return None
-    return db.query(User).filter(User.user_id == assignment.user_id).first()
+    coords = get_subject_coordinators(subject_id, db)
+    return coords[0] if coords else None
 
 
 def get_required_roles_for_stage(observation_id: int, stage: int, db: Session) -> list:
@@ -67,15 +91,14 @@ def get_required_roles_for_stage(observation_id: int, stage: int, db: Session) -
 
     if stage == 1:
         return ["principal", "chief_coordinator"]
-    else:
-        if school_level == "primary":
-            return ["peer_coordinator"]
-        else:
-            subject_coord = get_subject_coordinator(obs.subject_id, db)
-            if subject_coord:
-                return ["peer_coordinator", "subject_coordinator"]
-            else:
-                return ["peer_coordinator"]
+
+    if school_level == "primary":
+        return ["peer_coordinator"]
+
+    subject_coords = get_subject_coordinators(obs.subject_id, db)
+    if subject_coords:
+        return ["peer_coordinator", "subject_coordinator"]
+    return ["peer_coordinator"]
 
 
 def stage_fully_approved(observation_id: int, stage: int, db: Session) -> bool:
@@ -111,17 +134,17 @@ def initialize_approval_chain(observation_id: int, db: Session):
     school_level = get_school_level(obs.class_id, db)
     substitutes_needed = []
 
-    chief = get_chief_coordinator(school_level, db)
-    if chief and chief.user_id == obs.observee_id:
+    chief_ids = {u.user_id for u in get_chief_coordinators(school_level, db)}
+    if obs.observee_id in chief_ids:
         substitutes_needed.append("chief_coordinator")
 
-    peer = get_peer_coordinator(obs.class_id, db)
-    if peer and peer.user_id == obs.observee_id:
+    peer_ids = {u.user_id for u in get_peer_coordinators(obs.class_id, db)}
+    if obs.observee_id in peer_ids:
         substitutes_needed.append("peer_coordinator")
 
     if school_level != "primary":
-        subject_coord = get_subject_coordinator(obs.subject_id, db)
-        if subject_coord and subject_coord.user_id == obs.observee_id:
+        subject_coord_ids = {u.user_id for u in get_subject_coordinators(obs.subject_id, db)}
+        if obs.observee_id in subject_coord_ids:
             substitutes_needed.append("subject_coordinator")
 
     if substitutes_needed:
@@ -168,6 +191,8 @@ def assign_substitute(
     obs = db.query(Observation).filter(
         Observation.observation_id == observation_id
     ).first()
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found")
     if substitute_user_id == obs.observee_id:
         raise HTTPException(status_code=400, detail="Substitute cannot be the observee")
 
@@ -199,70 +224,83 @@ def determine_approver_role(
     school_level: str,
     db: Session
 ) -> tuple:
+    current_stage = 1 if obs.status == "stage1_in_progress" else 2
 
-    # check if this person is a substitute first
-    substitute = db.query(ObservationSubstitute).filter(
+    filled_subs = db.query(ObservationSubstitute).filter(
         ObservationSubstitute.observation_id == observation_id,
-        ObservationSubstitute.substitute_user_id == approver.user_id,
         ObservationSubstitute.is_filled == True
-    ).first()
+    ).all()
+    substituted_roles = {s.original_role for s in filled_subs}
 
-    if substitute:
-        role = substitute.original_role
-        stage = 1 if role == "chief_coordinator" else 2
+    # Build candidate (role, stage, is_substitute) entries for this user
+    candidates = []
 
-        # validate observation is at correct stage for this substitute
-        expected_status = "stage1_in_progress" if stage == 1 else "stage2_in_progress"
-        if obs.status != expected_status:
+    for sub in filled_subs:
+        if sub.substitute_user_id == approver.user_id:
+            candidates.append((sub.original_role, role_to_stage(sub.original_role), True))
+
+    # Regular roles are blocked if this user is the observee
+    if obs.observee_id != approver.user_id:
+        if approver.designation == "principal":
+            candidates.append(("principal", 1, False))
+
+        if "chief_coordinator" not in substituted_roles:
+            chief_ids = {u.user_id for u in get_chief_coordinators(school_level, db)}
+            if approver.user_id in chief_ids:
+                candidates.append(("chief_coordinator", 1, False))
+
+        if "peer_coordinator" not in substituted_roles:
+            peer_ids = {u.user_id for u in get_peer_coordinators(obs.class_id, db)}
+            if approver.user_id in peer_ids:
+                candidates.append(("peer_coordinator", 2, False))
+
+        if school_level != "primary" and "subject_coordinator" not in substituted_roles:
+            subject_coord_ids = {u.user_id for u in get_subject_coordinators(obs.subject_id, db)}
+            if approver.user_id in subject_coord_ids:
+                candidates.append(("subject_coordinator", 2, False))
+
+    if not candidates:
+        if obs.observee_id == approver.user_id:
             raise HTTPException(
-                status_code=400,
-                detail=f"Observation is not at the correct stage for your role. Current: {obs.status}"
+                status_code=403,
+                detail="You cannot approve your own observation"
             )
-        return role, stage
+        raise HTTPException(
+            status_code=403,
+            detail="You are not authorized to approve this observation"
+        )
 
-    # check principal
-    if approver.designation == "principal":
-        if obs.status != "stage1_in_progress":
-            raise HTTPException(
-                status_code=400,
-                detail=f"Observation is not at principal approval stage. Current: {obs.status}"
-            )
-        return "principal", 1
+    stage_candidates = [c for c in candidates if c[1] == current_stage]
+    if not stage_candidates:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Observation is not at the correct stage for your role. Current: {obs.status}"
+        )
 
-    # check chief coordinator
-    chief = get_chief_coordinator(school_level, db)
-    if chief and chief.user_id == approver.user_id:
-        if obs.status != "stage1_in_progress":
-            raise HTTPException(
-                status_code=400,
-                detail=f"Observation is not at chief coordinator stage. Current: {obs.status}"
-            )
-        return "chief_coordinator", 1
+    existing_approvals = db.query(ObservationApproval).filter(
+        ObservationApproval.observation_id == observation_id,
+        ObservationApproval.stage == current_stage
+    ).all()
+    acted_roles_by_user = {
+        a.role_in_stage for a in existing_approvals if a.approver_id == approver.user_id
+    }
+    approved_roles = {
+        a.role_in_stage for a in existing_approvals if a.action == "approved"
+    }
 
-    # check peer coordinator
-    peer = get_peer_coordinator(obs.class_id, db)
-    if peer and peer.user_id == approver.user_id:
-        if obs.status != "stage2_in_progress":
-            raise HTTPException(
-                status_code=400,
-                detail=f"Observation is not at peer coordinator stage. Current: {obs.status}"
-            )
-        return "peer_coordinator", 2
+    for role, stage, is_sub in stage_candidates:
+        if role not in acted_roles_by_user and role not in approved_roles:
+            return role, stage, is_sub
 
-    # check subject coordinator (secondary only)
-    if school_level != "primary":
-        subject_coord = get_subject_coordinator(obs.subject_id, db)
-        if subject_coord and subject_coord.user_id == approver.user_id:
-            if obs.status != "stage2_in_progress":
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Observation is not at subject coordinator stage. Current: {obs.status}"
-                )
-            return "subject_coordinator", 2
+    if any(role in acted_roles_by_user for role, _, _ in stage_candidates):
+        raise HTTPException(
+            status_code=400,
+            detail="You have already acted on this observation at this stage"
+        )
 
     raise HTTPException(
-        status_code=403,
-        detail="You are not authorized to approve this observation"
+        status_code=400,
+        detail="This role has already been approved at this stage"
     )
 
 
@@ -292,20 +330,18 @@ def approve_observation(
             detail=f"Observation cannot be approved in its current status: {obs.status}"
         )
 
-    school_level = get_school_level(obs.class_id, db)
-    role_in_stage, stage = determine_approver_role(
-        approver, observation_id, obs, school_level, db
-    )
-
-    # validate action permissions
-    if data.action == "revision_requested" and approver.designation != "principal":
-        raise HTTPException(
-            status_code=403,
-            detail="Only principal can request revision"
-        )
-
     # handle revision — cancel everything, send back to draft
     if data.action == "revision_requested":
+        if approver.designation != "principal":
+            raise HTTPException(
+                status_code=403,
+                detail="Only principal can request revision"
+            )
+        if obs.status != "stage1_in_progress":
+            raise HTTPException(
+                status_code=400,
+                detail=f"Observation is not at principal approval stage. Current: {obs.status}"
+            )
         db.query(ObservationApproval).filter(
             ObservationApproval.observation_id == observation_id
         ).delete()
@@ -316,17 +352,16 @@ def approve_observation(
         db.commit()
         return {"message": "Observation sent back for revision. All approvals cancelled."}
 
-    # check this person hasn't already approved at this stage
-    already_approved = db.query(ObservationApproval).filter(
-        ObservationApproval.observation_id == observation_id,
-        ObservationApproval.approver_id == approver.user_id,
-        ObservationApproval.stage == stage
-    ).first()
-    if already_approved:
+    if data.action != "approved":
         raise HTTPException(
             status_code=400,
-            detail="You have already acted on this observation at this stage"
+            detail="Unsupported action. Must be 'approved' or 'revision_requested'."
         )
+
+    school_level = get_school_level(obs.class_id, db)
+    role_in_stage, stage, is_substitute = determine_approver_role(
+        approver, observation_id, obs, school_level, db
+    )
 
     # record the approval
     new_approval = ObservationApproval(
@@ -337,12 +372,7 @@ def approve_observation(
         action=data.action,
         comments=data.comments,
         acted_at=datetime.utcnow(),
-        is_substitute=bool(
-            db.query(ObservationSubstitute).filter(
-                ObservationSubstitute.observation_id == observation_id,
-                ObservationSubstitute.substitute_user_id == approver.user_id
-            ).first()
-        )
+        is_substitute=is_substitute
     )
     db.add(new_approval)
     db.commit()
@@ -368,52 +398,124 @@ def approve_observation(
 # ─── Queue endpoints ──────────────────────────────────────────────────────────
 
 def get_pending_approvals(approver: User, db: Session) -> list:
-    if approver.designation == "principal":
-        return db.query(Observation).filter(
-            Observation.status.in_(["stage1_in_progress", "substitute_needed"])
-        ).all()
+    is_principal = approver.designation == "principal"
 
-    coord_assignment = db.query(CoordinatorAssignment).filter(
+    # Collect ALL coordinator assignments for this user (not just .first())
+    assignments = db.query(CoordinatorAssignment).filter(
         CoordinatorAssignment.user_id == approver.user_id
-    ).first()
+    ).all()
 
-    if not coord_assignment:
+    has_chief_primary = any(a.coordinator_type == "chief_primary" for a in assignments)
+    has_chief_secondary = any(a.coordinator_type == "chief_secondary" for a in assignments)
+    peer_grade_ids = {a.grade_id for a in assignments if a.coordinator_type == "peer" and a.grade_id is not None}
+    subject_ids = {a.subject_id for a in assignments if a.coordinator_type == "subject" and a.subject_id is not None}
+
+    # Collect ALL filled substitute assignments for this user
+    user_sub_records = db.query(ObservationSubstitute).filter(
+        ObservationSubstitute.substitute_user_id == approver.user_id,
+        ObservationSubstitute.is_filled == True
+    ).all()
+    user_sub_obs_ids = {s.observation_id for s in user_sub_records}
+
+    # Exit early if user has no approval responsibilities at all
+    if not (
+        is_principal
+        or has_chief_primary
+        or has_chief_secondary
+        or peer_grade_ids
+        or subject_ids
+        or user_sub_obs_ids
+    ):
         return []
 
-    if coord_assignment.coordinator_type in ["chief_primary", "chief_secondary"]:
-        level = "primary" if coord_assignment.coordinator_type == "chief_primary" else "secondary"
-        matching_grades = db.query(Grade).filter(
-            Grade.school_level.in_(
-                ["primary"] if level == "primary" else ["secondary", "higher_secondary"]
-            )
-        ).all()
-        grade_ids = [g.grade_id for g in matching_grades]
-        matching_classes = db.query(Class).filter(
-            Class.grade_id.in_(grade_ids)
-        ).all()
-        class_ids = [c.class_id for c in matching_classes]
-        return db.query(Observation).filter(
-            Observation.status == "stage1_in_progress",
-            Observation.class_id.in_(class_ids)
-        ).all()
+    candidate_observations = db.query(Observation).filter(
+        Observation.status.in_(["stage1_in_progress", "stage2_in_progress"])
+    ).all()
+    if not candidate_observations:
+        return []
 
-    if coord_assignment.coordinator_type == "peer":
-        matching_classes = db.query(Class).filter(
-            Class.grade_id == coord_assignment.grade_id
-        ).all()
-        class_ids = [c.class_id for c in matching_classes]
-        return db.query(Observation).filter(
-            Observation.status == "stage2_in_progress",
-            Observation.class_id.in_(class_ids)
-        ).all()
+    candidate_ids = [obs.observation_id for obs in candidate_observations]
 
-    if coord_assignment.coordinator_type == "subject":
-        return db.query(Observation).filter(
-            Observation.status == "stage2_in_progress",
-            Observation.subject_id == coord_assignment.subject_id
-        ).all()
+    # Preload class -> (grade_id, school_level)
+    classes = db.query(Class).all()
+    grades = {g.grade_id: g.school_level for g in db.query(Grade).all()}
+    class_info = {
+        c.class_id: (c.grade_id, grades.get(c.grade_id))
+        for c in classes
+    }
 
-    return []
+    # Preload filled substitutes for candidate observations
+    filled_subs = db.query(ObservationSubstitute).filter(
+        ObservationSubstitute.observation_id.in_(candidate_ids),
+        ObservationSubstitute.is_filled == True
+    ).all()
+    subs_by_obs = {}
+    for sub in filled_subs:
+        subs_by_obs.setdefault(sub.observation_id, {})[sub.original_role] = sub.substitute_user_id
+
+    # Preload approvals for candidate observations
+    approvals = db.query(ObservationApproval).filter(
+        ObservationApproval.observation_id.in_(candidate_ids)
+    ).all()
+    approved_role_keys = {
+        (a.observation_id, a.stage, a.role_in_stage)
+        for a in approvals
+        if a.action == "approved"
+    }
+    user_acted_keys = {
+        (a.observation_id, a.stage, a.role_in_stage)
+        for a in approvals
+        if a.approver_id == approver.user_id
+    }
+
+    pending = []
+    for obs in candidate_observations:
+        info = class_info.get(obs.class_id)
+        if not info:
+            continue
+        grade_id, school_level = info
+        if not school_level:
+            continue
+
+        stage = 1 if obs.status == "stage1_in_progress" else 2
+        subs_for_obs = subs_by_obs.get(obs.observation_id, {})
+        eligible_roles = set()
+
+        # 1. Substitute roles assigned to this user at the current stage
+        for role, sub_user_id in subs_for_obs.items():
+            if sub_user_id == approver.user_id and role_to_stage(role) == stage:
+                eligible_roles.add(role)
+
+        # 2. Regular roles (never allowed for the observee's own observation)
+        if obs.observee_id != approver.user_id:
+            if stage == 1:
+                if is_principal:
+                    eligible_roles.add("principal")
+                if "chief_coordinator" not in subs_for_obs:
+                    if school_level == "primary" and has_chief_primary:
+                        eligible_roles.add("chief_coordinator")
+                    elif school_level != "primary" and has_chief_secondary:
+                        eligible_roles.add("chief_coordinator")
+            else:
+                if "peer_coordinator" not in subs_for_obs and grade_id in peer_grade_ids:
+                    eligible_roles.add("peer_coordinator")
+                if (
+                    "subject_coordinator" not in subs_for_obs
+                    and school_level != "primary"
+                    and obs.subject_id in subject_ids
+                ):
+                    eligible_roles.add("subject_coordinator")
+
+        # Keep observation if at least one eligible role still needs action
+        has_pending_role = any(
+            (obs.observation_id, stage, role) not in approved_role_keys
+            and (obs.observation_id, stage, role) not in user_acted_keys
+            for role in eligible_roles
+        )
+        if has_pending_role:
+            pending.append(obs)
+
+    return pending
 
 
 def get_substitute_needed_queue(principal: User, db: Session) -> list:

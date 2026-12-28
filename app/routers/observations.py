@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException
+from datetime import date
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from app.schemas.observation import ObservationResponse
 from app.schemas.score import ScoreOverrideInput, ScoreDetailResponse
-# from app.services.observation_service import override_observation_score
 from app.services.auth_service import require_role
 
 from app.database import get_db
@@ -11,7 +12,6 @@ from app.schemas.observation import (
     ObservationDetailsUpdate,
     MCQResponseInput,
     RemarksInput,
-   
 )
 from app.services.observation_service import (
     start_observation_draft,
@@ -22,11 +22,52 @@ from app.services.observation_service import (
     submit_observation,
     format_observation_response,
 )
+from app.services.chief_coordinator_service import get_section_observations
 from app.services.auth_service import get_current_user
 from app.models.user import User
 from app.services.score_override_service import override_score
 
 router = APIRouter(prefix="/observations", tags=["Observations"])
+
+
+@router.get("/section", response_model=list[ObservationResponse])
+def get_chief_section_observations(
+    search: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    observee_id: Optional[int] = Query(None),
+    observer_id: Optional[int] = Query(None),
+    subject_id: Optional[int] = Query(None),
+    class_id: Optional[int] = Query(None),
+    grade_id: Optional[int] = Query(None),
+    school_level: Optional[str] = Query(None),
+    date_from: Optional[date] = Query(None),
+    date_to: Optional[date] = Query(None),
+    sort_by: str = Query("observed_at"),
+    sort_order: str = Query("desc"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    observations = get_section_observations(
+        current_user=current_user,
+        db=db,
+        search=search,
+        status=status,
+        observee_id=observee_id,
+        observer_id=observer_id,
+        subject_id=subject_id,
+        class_id=class_id,
+        grade_id=grade_id,
+        school_level=school_level,
+        date_from=date_from,
+        date_to=date_to,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        limit=limit,
+        offset=offset,
+    )
+    return [format_observation_response(obs, db) for obs in observations]
 
 
 @router.post("/start-draft", response_model=ObservationResponse)
@@ -84,6 +125,7 @@ def submit(
 ):
     submitted_obser = submit_observation(observation_id, db)
     return format_observation_response(submitted_obser, db)
+
 
 @router.put(
     "/{observation_id}/override-score",
