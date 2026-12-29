@@ -34,9 +34,9 @@ class UserCreate(BaseModel):
     extra_credentials: Optional[str] = None
     # teaching_load: Optional[int] = None
     joining_date: Optional[date] = None
-    whatsapp_number: str
-    emergency_number: str
-    residential_address: str
+    whatsapp_number: Optional[str] = None
+    emergency_number: Optional[str] = None
+    residential_address: Optional[str] = None
 
     @field_validator("CNIC")
     def validate_cnic(cls, value):

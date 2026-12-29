@@ -19,3 +19,6 @@ print('Done')
 ```
 
 Then inform admin of the new temporary password.
+
+
+password for every user Admin123! by default

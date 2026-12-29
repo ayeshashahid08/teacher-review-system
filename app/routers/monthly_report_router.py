@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from fastapi.responses import FileResponse
 
@@ -10,12 +11,51 @@ from app.services.monthly_report_service import (
     approve_monthly_report,
     get_report_with_percentages,
 )
+from app.services.chief_coordinator_service import get_all_monthly_reports
 from app.services.pdf_service import generate_monthly_report_pdf
 from app.models.monthly_report import MonthlyReport
 from app.services.auth_service import get_current_user, require_role
 from app.models.user import User
 
 router = APIRouter(prefix="/monthly-reports", tags=["Monthly Reports"])
+
+
+@router.get("/all", response_model=list[MonthlyReportDetail])
+def get_all_reports(
+    search: Optional[str] = Query(None),
+    user_id: Optional[int] = Query(None),
+    month: Optional[int] = Query(None, ge=1, le=12),
+    year: Optional[int] = Query(None),
+    status: Optional[str] = Query(None),
+    grade_id: Optional[int] = Query(None),
+    school_level: Optional[str] = Query(None),
+    min_score: Optional[float] = Query(None),
+    max_score: Optional[float] = Query(None),
+    sort_by: str = Query("report_id"),
+    sort_order: str = Query("desc"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    principal: User = Depends(require_role(["principal"])),
+    db: Session = Depends(get_db)
+):
+    reports = get_all_monthly_reports(
+        current_user=principal,
+        db=db,
+        search=search,
+        user_id=user_id,
+        month=month,
+        year=year,
+        status=status,
+        grade_id=grade_id,
+        school_level=school_level,
+        min_score=min_score,
+        max_score=max_score,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        limit=limit,
+        offset=offset,
+    )
+    return [get_report_with_percentages(r.report_id, db) for r in reports]
 
 
 @router.post("/generate", response_model=MonthlyReportDetail)
@@ -27,14 +67,16 @@ def generate(
     report = generate_monthly_report(data, db)
     return get_report_with_percentages(report.report_id, db)
 
+
 @router.get("/my")
 def get_my_monthly_reports(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    from app.models.monthly_report import MonthlyReport
-    return db.query(MonthlyReport).filter(MonthlyReport.user_id == current_user.user_id, MonthlyReport.status == "approved").all()
-
+    return db.query(MonthlyReport).filter(
+        MonthlyReport.user_id == current_user.user_id,
+        MonthlyReport.status == "approved"
+    ).all()
 
 
 @router.get("/{report_id}", response_model=MonthlyReportDetail)
@@ -100,7 +142,7 @@ def download_pdf(
 
     role = current_user.designation
     is_owner = current_user.user_id == report.user_id
-    
+
     from app.models.coordinator_assignment import CoordinatorAssignment
     is_chief = db.query(CoordinatorAssignment).filter(
         CoordinatorAssignment.user_id == current_user.user_id,
