@@ -23,11 +23,28 @@ from app.services.observation_service import (
     format_observation_response,
 )
 from app.services.chief_coordinator_service import get_section_observations
+from app.services.observation_stats_service import get_monthly_observation_counts
 from app.services.auth_service import get_current_user
 from app.models.user import User
 from app.services.score_override_service import override_score
 
 router = APIRouter(prefix="/observations", tags=["Observations"])
+
+
+@router.get("/monthly-count")
+def get_teacher_monthly_observation_count(
+    user_id: Optional[int] = Query(None),
+    month: Optional[int] = Query(None, ge=1, le=12),
+    year: Optional[int] = Query(None),
+    principal: User = Depends(require_role(["principal"])),
+    db: Session = Depends(get_db)
+):
+    return get_monthly_observation_counts(
+        db=db,
+        user_id=user_id,
+        month=month,
+        year=year,
+    )
 
 
 @router.get("/section", response_model=list[ObservationResponse])
