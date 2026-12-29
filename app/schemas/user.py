@@ -1,6 +1,23 @@
+import re
 from pydantic import BaseModel, EmailStr, field_validator
 from typing import Optional
 from datetime import datetime, date
+
+
+def _clean_phone(value: str, label: str) -> str:
+    cleaned = re.sub(r"[\s\-()]", "", value)
+    if not re.fullmatch(r"\+?\d{10,15}", cleaned):
+        raise ValueError(f"{label} must be a valid phone number (10-15 digits, optional leading +)")
+    return cleaned
+
+
+def _clean_address(value: str) -> str:
+    value = value.strip()
+    if not value:
+        raise ValueError("Residential address cannot be empty")
+    if len(value) > 500:
+        raise ValueError("Residential address must be at most 500 characters")
+    return value
 
 
 class UserCreate(BaseModel):
@@ -56,6 +73,18 @@ class UserCreate(BaseModel):
             raise ValueError(f"Designation must be one of: {allowed}")
         return value.lower()
 
+    @field_validator("whatsapp_number")
+    def validate_whatsapp_number(cls, value):
+        return _clean_phone(value, "WhatsApp number")
+
+    @field_validator("emergency_number")
+    def validate_emergency_number(cls, value):
+        return _clean_phone(value, "Emergency number")
+
+    @field_validator("residential_address")
+    def validate_residential_address(cls, value):
+        return _clean_address(value)
+
 
 class UserUpdate(BaseModel):
     first_name: Optional[str] = None
@@ -104,6 +133,24 @@ class UserUpdate(BaseModel):
         if value.lower() not in allowed:
             raise ValueError(f"Designation must be one of: {allowed}")
         return value.lower()
+
+    @field_validator("whatsapp_number")
+    def validate_whatsapp_number(cls, value):
+        if value is None:
+            return value
+        return _clean_phone(value, "WhatsApp number")
+
+    @field_validator("emergency_number")
+    def validate_emergency_number(cls, value):
+        if value is None:
+            return value
+        return _clean_phone(value, "Emergency number")
+
+    @field_validator("residential_address")
+    def validate_residential_address(cls, value):
+        if value is None:
+            return value
+        return _clean_address(value)
 
 
 class UserPublicResponse(BaseModel):
